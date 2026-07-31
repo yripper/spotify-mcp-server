@@ -6,9 +6,25 @@ import readline from 'node:readline';
 import { URL, fileURLToPath } from 'node:url';
 import { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import open from 'open';
+import {
+  type SecretAccount,
+  deleteSecret,
+  isKeychainAvailable,
+  readSecret,
+  writeSecret,
+} from './keychain.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(__dirname, '../spotify-config.json');
+
+/** Fields kept in the keychain rather than in the config file. */
+const SECRET_KEYS: readonly SecretAccount[] = [
+  'clientSecret',
+  'accessToken',
+  'refreshToken',
+];
+
+const useKeychain = isKeychainAvailable();
 
 export interface SpotifyConfig {
   clientId: string;
@@ -26,14 +42,9 @@ export function loadSpotifyConfig(): SpotifyConfig {
     );
   }
 
+  let fileConfig: Partial<SpotifyConfig>;
   try {
-    const config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-    if (!(config.clientId && config.clientSecret && config.redirectUri)) {
-      throw new Error(
-        'Spotify configuration must include clientId, clientSecret, and redirectUri.',
-      );
-    }
-    return config;
+    fileConfig = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
   } catch (error) {
     throw new Error(
       `Failed to parse Spotify configuration: ${
@@ -41,10 +52,83 @@ export function loadSpotifyConfig(): SpotifyConfig {
       }`,
     );
   }
+
+  const config = useKeychain
+    ? withKeychainSecrets(fileConfig)
+    : (fileConfig as SpotifyConfig);
+
+  if (!(config.clientId && config.clientSecret && config.redirectUri)) {
+    throw new Error(
+      'Spotify configuration must include clientId, clientSecret, and redirectUri.',
+    );
+  }
+
+  return config;
 }
 
 export function saveSpotifyConfig(config: SpotifyConfig): void {
-  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), 'utf8');
+  if (!useKeychain) {
+    writeConfigFile(config);
+    return;
+  }
+
+  for (const key of SECRET_KEYS) {
+    const value = config[key];
+    if (value) {
+      writeSecret(key, value);
+    } else {
+      // Clearing a discarded token here keeps the keychain from serving a
+      // stale value back on the next load.
+      deleteSecret(key);
+    }
+  }
+
+  writeConfigFile({
+    clientId: config.clientId,
+    redirectUri: config.redirectUri,
+    expiresAt: config.expiresAt,
+  });
+}
+
+/**
+ * Overlays keychain-held secrets onto the config file's non-sensitive fields.
+ * Any secret still present in the file (written before this machine moved to
+ * the keychain, or pasted in by hand) is migrated and then stripped from disk.
+ */
+function withKeychainSecrets(
+  fileConfig: Partial<SpotifyConfig>,
+): SpotifyConfig {
+  let migrated = false;
+
+  for (const key of SECRET_KEYS) {
+    const fromFile = fileConfig[key];
+    if (fromFile) {
+      writeSecret(key, fromFile);
+      delete fileConfig[key];
+      migrated = true;
+    }
+  }
+
+  if (migrated) {
+    writeConfigFile(fileConfig);
+  }
+
+  return {
+    ...fileConfig,
+    clientSecret: readSecret('clientSecret') ?? '',
+    accessToken: readSecret('accessToken'),
+    refreshToken: readSecret('refreshToken'),
+  } as SpotifyConfig;
+}
+
+function writeConfigFile(config: Partial<SpotifyConfig>): void {
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  // `mode` only applies when writeFileSync creates the file, so an existing
+  // world-readable config keeps its old permissions without this.
+  fs.chmodSync(CONFIG_FILE, 0o600);
 }
 
 let cachedSpotifyApi: SpotifyApi | null = null;

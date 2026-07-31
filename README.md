@@ -339,6 +339,24 @@ Then edit the file with your credentials:
 }
 ```
 
+#### Secret storage (this fork)
+
+On macOS the `clientSecret`, `accessToken` and `refreshToken` are kept in the
+login keychain under the service `spotify-mcp` instead of in
+`spotify-config.json`. The first load moves any secret found in the file into
+the keychain and rewrites the file without it, so the config on disk ends up
+holding only `clientId`, `redirectUri` and `expiresAt` (mode `600`).
+
+Inspect or clear them with:
+
+```bash
+security find-generic-password -s spotify-mcp -a refreshToken -w
+security delete-generic-password -s spotify-mcp -a refreshToken
+```
+
+Anywhere other than macOS this falls back to storing everything in the config
+file, same as upstream.
+
 ### Authentication Process
 
 The Spotify API uses OAuth 2.0 for authentication. Follow these steps to authenticate your application:

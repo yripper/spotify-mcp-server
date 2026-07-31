@@ -46,14 +46,18 @@ export function readSecret(account: SecretAccount): string | undefined {
 }
 
 export function writeSecret(account: SecretAccount, value: string): void {
+  // `-w` with no inline value makes `security` prompt on /dev/tty, which
+  // ignores piped stdin and survives redirected stderr, so the CLI just hangs.
+  // `-X` takes the secret as hex instead, which sidesteps the prompt and any
+  // quoting hazards, and running it through `security -i` sends the command
+  // over stdin so the secret never lands in argv where `ps` would expose it.
+  const hex = Buffer.from(value, 'utf8').toString('hex');
+
   try {
-    // `-w` with no inline value prompts for the secret twice on stdin. Feeding
-    // it that way keeps the secret out of argv, where `ps` would expose it.
-    execFileSync(
-      'security',
-      ['add-generic-password', '-U', '-s', SERVICE, '-a', account, '-w'],
-      { input: `${value}\n${value}\n`, stdio: ['pipe', 'ignore', 'ignore'] },
-    );
+    execFileSync('security', ['-i'], {
+      input: `add-generic-password -U -s ${SERVICE} -a ${account} -X ${hex}\n`,
+      stdio: ['pipe', 'ignore', 'ignore'],
+    });
   } catch (error) {
     throw new Error(
       `Failed to write ${account} to the keychain: ${describe(error)}`,
